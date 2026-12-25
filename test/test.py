@@ -4,6 +4,7 @@ from __future__ import absolute_import
 
 import os
 import sys
+import tempfile
 import unittest
 from unittest.mock import Mock, mock_open, patch
 
@@ -11,6 +12,19 @@ sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from core.api import YoudaoNoteApi
 from core.covert import YoudaoNoteConvert
+from plugins.single_note.config import get_options
+from plugins.single_note.locator import (
+    AmbiguousNoteError,
+    NoteEntry,
+    NoteLocator,
+    NoteLocatorError,
+    NoteNotFoundError,
+)
+from plugins.single_note.runner import (
+    SingleNotePull,
+    is_single_note_config,
+    run_if_requested,
+)
 from pull import YoudaoNotePull
 
 # 使用 test_cookies.json 作为 cookies 地址，避免 cookies.json 数据在运行测试用例时被错误覆盖
@@ -222,12 +236,13 @@ class YoudaoNoteCovert(unittest.TestCase):
         测试 json 转换 markdown 单行富文本
         python test.py YoudaoNoteCovert.test_covert_json_to_markdown_single_line
         """
-        line = YoudaoNoteConvert._covert_json_to_markdown_content("test/test-convert.json")
+        line = YoudaoNoteConvert._covert_json_to_markdown_content(
+            "test/test-convert.json"
+        )
         with open("test/test-convert.md", "rb") as f:
             target = f.read().decode()
         # CRLF => \r\n, LF => \n
         self.assertEqual(line.replace("\r\n", "\n"), target)
-
 
 class YoudaoNotePullTest(unittest.TestCase):
     TEST_CONFIG_PATH = "test_config.json"
@@ -276,7 +291,7 @@ class YoudaoNotePullTest(unittest.TestCase):
             self.assertFalse(config_dict)
             self.assertEqual(
                 error_msg,
-                "请检查「config.json」的 key 是否分别为 local_dir, ydnote_dir, smms_secret_token, is_relative_path",
+                "请检查「config.json」是否包含必填 key：local_dir, ydnote_dir, smms_secret_token, is_relative_path；可选 key 为 note, note_id, force",
             )
 
         # 当格式正确时。期待：转换成功
@@ -384,6 +399,270 @@ class YoudaoNotePullTest(unittest.TestCase):
         )
         dir_id, error_msg = youdaonote_pull._get_ydnote_dir_id(ydnote_dir="test_dir")
         self.assertEqual(dir_id, "test_dir_id")
+
+
+class SingleNoteFakeResponse:
+    def __init__(self, content=b"", status_code=200, content_type="", url=""):
+        self.content = content
+        self.status_code = status_code
+        self.headers = {"Content-Type": content_type} if content_type else {}
+        self.url = url
+
+
+class SingleNoteFakeApi:
+    def __init__(self, files=None, resources=None, tree=None):
+        self.files = files if files is not None else {}
+        self.resources = resources if resources is not None else {}
+        self.tree = tree if tree is not None else {}
+        self.file_calls = []
+        self.resource_calls = []
+
+    def get_file_by_id(self, file_id):
+        self.file_calls.append(file_id)
+        return SingleNoteFakeResponse(content=self.files[file_id])
+
+    def http_get(self, url):
+        self.resource_calls.append(url)
+        return self.resources[url]
+
+    def get_dir_info_by_id(self, dir_id):
+        return {"entries": self.tree[dir_id]}
+
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"0" * 16
+
+
+def _file_entry(file_id, name, modify_time=1, create_time=1):
+    return {
+        "fileEntry": {
+            "id": file_id,
+            "name": name,
+            "dir": False,
+            "modifyTimeForSort": modify_time,
+            "createTimeForSort": create_time,
+        }
+    }
+
+
+def _dir_entry(file_id, name):
+    return {"fileEntry": {"id": file_id, "name": name, "dir": True}}
+
+
+def _make_tree():
+    return {
+        "root": [_dir_entry("d_work", "工作"), _file_entry("n_root", "根目录笔记.md")],
+        "d_work": [_dir_entry("d_2026", "2026"), _file_entry("n_weekly", "周报.note")],
+        "d_2026": [
+            _file_entry("n_weekly2", "周报.note"),
+            _file_entry("n_unique", "总结.clip"),
+        ],
+    }
+
+
+class SingleNoteConfigTest(unittest.TestCase):
+    def test_core_config_accepts_optional_keys(self):
+        config_json_str = """{
+            "local_dir": "",
+            "ydnote_dir": "",
+            "smms_secret_token": "",
+            "is_relative_path": true,
+            "note": "工作/周报",
+            "note_id": "",
+            "force": true
+        }"""
+        with patch(
+            "builtins.open", mock_open(read_data=config_json_str.encode("utf-8"))
+        ):
+            config_dict, error_msg = YoudaoNotePull()._covert_config("config.json")
+        self.assertEqual(error_msg, "")
+        self.assertEqual(config_dict["note"], "工作/周报")
+        self.assertTrue(config_dict["force"])
+
+    def test_core_config_rejects_unknown_key(self):
+        config_json_str = """{
+            "local_dir": "",
+            "ydnote_dir": "",
+            "smms_secret_token": "",
+            "is_relative_path": true,
+            "unknown": 1
+        }"""
+        with patch(
+            "builtins.open", mock_open(read_data=config_json_str.encode("utf-8"))
+        ):
+            config_dict, error_msg = YoudaoNotePull()._covert_config("config.json")
+        self.assertFalse(config_dict)
+        self.assertIn("是否包含必填 key", error_msg)
+
+    def test_get_options(self):
+        config = {
+            "local_dir": "",
+            "ydnote_dir": "",
+            "smms_secret_token": "",
+            "is_relative_path": True,
+            "note": " 配置笔记 ",
+            "force": True,
+        }
+        options, error_msg = get_options(config)
+        self.assertEqual(error_msg, "")
+        self.assertEqual(options.note, "配置笔记")
+        self.assertEqual(options.note_id, "")
+        self.assertTrue(options.force)
+
+        config_with_id = dict(config, note="", note_id=" WEB123 ")
+        options, error_msg = get_options(config_with_id)
+        self.assertEqual(error_msg, "")
+        self.assertEqual(options.note, "")
+        self.assertEqual(options.note_id, "WEB123")
+
+    def test_get_options_validation(self):
+        base = {
+            "local_dir": "",
+            "ydnote_dir": "",
+            "smms_secret_token": "",
+            "is_relative_path": True,
+        }
+        options, error_msg = get_options(base)
+        self.assertEqual(error_msg, "")
+        self.assertFalse(options.note or options.note_id)
+
+        conflict = dict(base, note="a", note_id="b")
+        _, error_msg = get_options(conflict)
+        self.assertEqual(error_msg, "「note」和「note_id」不能同时填写，请二选一")
+
+        bad_type = dict(base, note="a", force="yes")
+        _, error_msg = get_options(bad_type)
+        self.assertEqual(error_msg, "请检查「config.json」中「force」是否为 true 或 false")
+
+        bad_note_type = dict(base, note=123)
+        _, error_msg = get_options(bad_note_type)
+        self.assertEqual(error_msg, "请检查「config.json」中「note」是否为字符串")
+
+
+class SingleNoteLocatorTest(unittest.TestCase):
+    def test_locate_by_path(self):
+        locator = NoteLocator(SingleNoteFakeApi(tree=_make_tree()))
+        entry = locator.resolve("root", selector="工作/2026/总结")
+        self.assertEqual(entry.file_id, "n_unique")
+        self.assertEqual(entry.relative_dir, "工作/2026")
+        entry = locator.resolve("root", selector="工作/周报")
+        self.assertEqual(entry.file_id, "n_weekly")
+        entry = locator.resolve("root", selector="工作/2026/总结.md")
+        self.assertEqual(entry.file_id, "n_unique")
+
+    def test_locate_by_name_and_id(self):
+        locator = NoteLocator(SingleNoteFakeApi(tree=_make_tree()))
+        entry = locator.resolve("root", selector="总结")
+        self.assertEqual(entry.file_id, "n_unique")
+        entry = locator.resolve("root", note_id="n_weekly2")
+        self.assertEqual(entry.relative_path, "工作/2026/周报.note")
+
+        with self.assertRaises(AmbiguousNoteError) as context:
+            locator.resolve("root", selector="周报")
+        self.assertEqual(len(context.exception.candidates), 2)
+        self.assertIn("note_id", format(context.exception))
+
+        with self.assertRaises(NoteNotFoundError):
+            locator.resolve("root", note_id="not_exist")
+        with self.assertRaises(NoteNotFoundError):
+            locator.resolve("root", selector="工作/不存在")
+        with self.assertRaises(NoteLocatorError):
+            locator.resolve("root")
+        with self.assertRaises(NoteLocatorError):
+            locator.resolve("root", selector="周报", note_id="WEB123")
+
+
+class SingleNotePullTest(unittest.TestCase):
+    @staticmethod
+    def _build_puller(api, root_local_dir, force=False):
+        puller = SingleNotePull(force=force)
+        puller.youdaonote_api = api
+        puller.root_local_dir = root_local_dir
+        puller.smms_secret_token = ""
+        puller.is_relative_path = True
+        return puller
+
+    def test_export_note_with_image_relative_link(self):
+        image_url = "https://note.youdao.com/yws/res/1/a"
+        note_content = "![图]({})\n".format(image_url).encode("utf-8")
+        api = SingleNoteFakeApi(
+            files={"n1": note_content},
+            resources={
+                image_url: SingleNoteFakeResponse(
+                    content=PNG_BYTES, content_type="image/png", url=image_url
+                )
+            },
+        )
+        entry = NoteEntry("n1", "笔记.md", "工作", modify_time=1000, create_time=900)
+        with tempfile.TemporaryDirectory() as tmp:
+            puller = self._build_puller(api, tmp)
+            puller.export_note(entry)
+            md_path = os.path.join(tmp, "工作", "笔记.md")
+            self.assertTrue(os.path.exists(md_path))
+            with open(md_path, "rb") as f:
+                content = f.read().decode("utf-8")
+            self.assertIn("![图](images/a.png)", content)
+            self.assertTrue(os.path.exists(os.path.join(tmp, "工作", "images", "a.png")))
+            self.assertEqual(api.resource_calls, [image_url])
+
+    def test_force_overrides_incremental_skip(self):
+        api = SingleNoteFakeApi(files={"n_md": b"# cloud\n"})
+        entry = NoteEntry("n_md", "周报.md", "", modify_time=1000, create_time=900)
+        with tempfile.TemporaryDirectory() as tmp:
+            local_path = os.path.join(tmp, "周报.md")
+            with open(local_path, "wb") as f:
+                f.write(b"# local\n")
+            os.utime(local_path, (2000, 2000))
+
+            self._build_puller(api, tmp, force=False).export_note(entry)
+            self.assertEqual(api.file_calls, [])
+            with open(local_path, "rb") as f:
+                self.assertEqual(f.read(), b"# local\n")
+
+            self._build_puller(api, tmp, force=True).export_note(entry)
+            self.assertEqual(api.file_calls, ["n_md"])
+            with open(local_path, "rb") as f:
+                self.assertEqual(f.read(), b"# cloud\n")
+
+
+class SingleNoteDispatchTest(unittest.TestCase):
+    BASE_CONFIG = {
+        "local_dir": "",
+        "ydnote_dir": "",
+        "smms_secret_token": "",
+        "is_relative_path": True,
+    }
+
+    def test_is_single_note_config(self):
+        self.assertTrue(is_single_note_config(dict(self.BASE_CONFIG, note=" 周报 ")))
+        self.assertTrue(is_single_note_config(dict(self.BASE_CONFIG, note_id="WEB1")))
+        self.assertFalse(
+            is_single_note_config(dict(self.BASE_CONFIG, note="", note_id=""))
+        )
+
+    def test_run_if_requested_returns_false_without_note(self):
+        config = dict(self.BASE_CONFIG, note="", note_id="", force=False)
+        with patch(
+            "pull.YoudaoNotePull._covert_config", return_value=(config, "")
+        ), patch("pull.YoudaoNotePull.get_ydnote_dir_id") as get_dir_mock:
+            self.assertFalse(run_if_requested())
+            get_dir_mock.assert_not_called()
+
+    def test_run_if_requested_exports_single_note(self):
+        config = dict(self.BASE_CONFIG, note="周报", note_id="", force=True)
+        entry = NoteEntry("n1", "周报.md", "工作", 1, 1)
+        with patch(
+            "pull.YoudaoNotePull._covert_config", return_value=(config, "")
+        ), patch(
+            "pull.YoudaoNotePull.get_ydnote_dir_id", return_value=("dir_id", "")
+        ) as get_dir_mock, patch(
+            "plugins.single_note.runner.NoteLocator.resolve", return_value=entry
+        ) as resolve_mock, patch.object(
+            SingleNotePull, "export_note"
+        ) as export_mock:
+            self.assertTrue(run_if_requested())
+            get_dir_mock.assert_called_once_with()
+            resolve_mock.assert_called_once_with("dir_id", selector="周报", note_id="")
+            export_mock.assert_called_once_with(entry)
 
 
 if __name__ == "__main__":

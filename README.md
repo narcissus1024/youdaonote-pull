@@ -6,8 +6,9 @@
 ## 功能
 
 - 可将所有笔记（文件）按原格式下载到本地
+- 支持只导出某一篇笔记，而不是整个目录（`plugins/single_note` 插件，通过 `config.json` 配置）
 - 由于「笔记」类型文件下载后默认为 `Xml` 或者是 `Json` 格式，不是正常笔记内容，**默认将其转换为 `Markdown` 格式**
-- 由于有道云笔记图床图片不能在有道云笔记外显示，**默认将其下载到本地，或指定上传到 [SM.MS](https://sm.ms)**
+- 由于有道云笔记图床图片不能在有道云笔记外显示，**默认将其下载到笔记同级的 `images/` 文件夹并在 `Markdown` 中相对引用，或指定上传到 [SM.MS](https://sm.ms)**
 
 ## 非技术人员使用
 
@@ -138,14 +139,22 @@ pip install -r requirements.txt
     "local_dir": "",
     "ydnote_dir": "",
     "smms_secret_token": "",
-    "is_relative_path": true
+    "is_relative_path": true,
+    "note": "",
+    "note_id": "",
+    "force": false
 }
 ```
 
 * `local_dir`：选填，本地存放导出文件的文件夹（绝对路径），不填则默认为当前文件夹
 * `ydnote_dir`：选填，有道云笔记指定导出文件夹名，不填则导出所有文件
-* `smms_secret_token`：选填， [SM.MS](https://sm.ms) 的 `Secret Token`（注册后 -> Dashboard -> API Token），用于上传笔记中有道云图床图片到 SM.MS 图床，不填则只下载到本地（`youdaonote-images` 文件夹），`Markdown` 中使用本地链接
-* `is_relative_path`：选填，在 MD 文件中图片 / 附件是否采用相对路径展示，不填或 false 为绝对路径，true 为相对路径    
+* `smms_secret_token`：选填， [SM.MS](https://sm.ms) 的 `Secret Token`（注册后 -> Dashboard -> API Token），用于上传笔记中有道云图床图片到 SM.MS 图床，不填则只下载到本地（笔记同级的 `images/` 文件夹），`Markdown` 中使用本地链接
+* `is_relative_path`：选填，在 MD 文件中图片 / 附件是否采用相对路径展示，不填或 false 为绝对路径，true 为相对路径
+* `note`：选填，只导出单篇笔记，填相对 `ydnote_dir`（未配置时为根目录）的路径（如 `工作/周报`）或笔记标题
+* `note_id`：选填，只导出单篇笔记，填笔记 ID；不能与 `note` 同时填写
+* `force`：选填，是否忽略本地文件更新时间强制重新导出（覆盖本地文件），默认 `false`
+
+`note`、`note_id`、`force` 为插件使用的可选字段，只包含前 4 个字段的旧配置仍可直接使用。
 
 示例：
 
@@ -176,6 +185,20 @@ python3 pull.py  # macOS/Linux
 python pull.py   # Windows
 ```
 
+只导出某一篇笔记：在 `config.json` 中填写 `note`（相对路径或标题）或 `note_id`，再运行同样的命令。例如：
+
+```json
+{
+    "local_dir": "",
+    "ydnote_dir": "",
+    "smms_secret_token": "",
+    "is_relative_path": true,
+    "note": "工作/周报",
+    "note_id": "",
+    "force": false
+}
+```
+
 效果：
 
 ![image-20240430154201191](https://deppwang.oss-cn-beijing.aliyuncs.com/blog/image-20240430154201191.png)
@@ -189,9 +212,13 @@ python3 pull.py  # macOS/Linux
 python pull.py   # Windows
 ```
 
-根据有道云笔记文件最后修改时间是否大于本地文件最后修改时间来判断是否需要更新。再次导出时，只会导出有道云笔记上次导出后新增、修改或未导出的笔记，不会覆盖本地已经修改的文件。**但有道云笔记和本地不要同时修改同一个文件，这样可能会导致本地修改丢失**！
+根据有道云笔记文件最后修改时间是否大于本地文件最后修改时间来判断是否需要更新。再次导出时，只会导出有道云笔记上次导出后新增、修改或未导出的笔记，不会覆盖本地已经修改的文件（单篇导出可将 `config.json` 的 `force` 设为 `true` 强制覆盖）。**但有道云笔记和本地不要同时修改同一个文件，这样可能会导致本地修改丢失**！
 
-更新时，会重新下载文件并覆盖原文件，图片也会重新下载。
+更新时，会重新下载文件并覆盖原文件，图片也会重新下载。导出的 Markdown 中图片默认保存到笔记同级的 `images/` 文件夹，并以相对链接（如 `images/xxx.png`）引用。
+
+### 单篇导出插件
+
+单篇导出功能以插件形式放在 `plugins/single_note/`，未修改原有导出逻辑；`pull.py` 仅增加可选配置 key 校验和插件入口。`config.json` 的 `note` / `note_id` 非空时自动由插件接管，否则仍执行原来的整目录导出。删除 `plugins/` 目录即可恢复原脚本行为。
 
 ## 注意事项
 

@@ -76,11 +76,23 @@ class YoudaoNotePull(object):
                 "请检查「config.json」格式是否为 utf-8 格式的 json！建议使用 Sublime 编辑「config.json」",
             )
 
-        key_list = ["local_dir", "ydnote_dir", "smms_secret_token", "is_relative_path"]
-        if key_list != list(config_dict.keys()):
+        required_keys = [
+            "local_dir",
+            "ydnote_dir",
+            "smms_secret_token",
+            "is_relative_path",
+        ]
+        optional_keys = ["note", "note_id", "force"]
+        missing_keys = [key for key in required_keys if key not in config_dict]
+        unknown_keys = [
+            key for key in config_dict if key not in required_keys + optional_keys
+        ]
+        if missing_keys or unknown_keys:
             return (
                 {},
-                "请检查「config.json」的 key 是否分别为 local_dir, ydnote_dir, smms_secret_token, is_relative_path",
+                "请检查「config.json」是否包含必填 key：{}；可选 key 为 {}".format(
+                    ", ".join(required_keys), ", ".join(optional_keys)
+                ),
             )
         return config_dict, ""
 
@@ -348,6 +360,19 @@ if __name__ == "__main__":
     start_time = int(time.time())
 
     try:
+        # 可选插件：config.json 指定单篇笔记时由插件接管
+        try:
+            from plugins.single_note import run_if_requested
+        except ModuleNotFoundError as err:
+            if err.name not in ("plugins", "plugins.single_note"):
+                raise
+            run_if_requested = None
+
+        if run_if_requested and run_if_requested():
+            end_time = int(time.time())
+            logging.info("运行完成！耗时 {} 秒".format(str(end_time - start_time)))
+            sys.exit(0)
+
         youdaonote_pull = YoudaoNotePull()
         ydnote_dir_id, error_msg = youdaonote_pull.get_ydnote_dir_id()
         if error_msg:
