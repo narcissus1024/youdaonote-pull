@@ -79,7 +79,13 @@ class XmlElementConvert(object):
         if is_ordered == "unordered":
             return "- {text}".format(text=text)
         elif is_ordered == "ordered":
-            return "1. {text}".format(text=text)
+            ordered_index = kwargs.get("ordered_index")
+            if ordered_index is not None:
+                index = ordered_index.get(list_id, 0) + 1
+                ordered_index[list_id] = index
+            else:
+                index = 1
+            return "{index}. {text}".format(index=index, text=text)
 
     @staticmethod
     def convert_table_func(**kwargs):
@@ -168,6 +174,10 @@ class JsonConvert(object):
     """
     json 转换规则
     """
+
+    def __init__(self):
+        # 缺少 baseIndex 的旧数据按同一个列表 li 依次编号
+        self._ordered_index = {}
 
     def _get_common_text(self, content: dict) -> Tuple[list, str]:
         """获取通常文本
@@ -302,16 +312,34 @@ class JsonConvert(object):
             text += "> {q_text}\n".format(q_text=q_text)
         return text
 
-    def convert_l_func(self, content):
-        """有序列表和无序列表，有序列表转成无序列表"""
+    def convert_td_func(self, content):
+        """待办事项（复选框）"""
         text = self._get_common_text(content=content)
-        is_ordered = content.get("4").get("lt")
+        if not text:
+            return ""
+        attrs = content.get("4") or {}
+        checked = attrs.get("c", False)
+        return "- [{}] {text}".format("x" if checked else " ", text=text)
+
+    def convert_l_func(self, content):
+        """有序列表和无序列表"""
+        text = self._get_common_text(content=content)
+        attrs = content.get("4")
+        is_ordered = attrs.get("lt")
         if is_ordered == "unordered":
-            level = content.get("4").get("ll")
+            level = attrs.get("ll")
             return "\t" * (level - 1) + "- {text}".format(text=text)
         elif is_ordered == "ordered":
-            # 有序列表都设置为 1，有些 MD 编辑自动转为有序列表
-            return "1. {text}".format(text=text)
+            list_id = attrs.get("li", "")
+            last_index = self._ordered_index.get(list_id, 0)
+            base_index = attrs.get("baseIndex")
+            if base_index is None or base_index <= last_index:
+                # 旧数据缺少 baseIndex，或编辑后有道的 baseIndex 重复/倒退时依次递增
+                index = last_index + 1
+            else:
+                index = base_index
+            self._ordered_index[list_id] = index
+            return "{index}. {text}".format(index=index, text=text)
 
     def convert_t_func(self, content):
         """
@@ -377,6 +405,7 @@ class YoudaoNoteConvert(object):
 
         body_element = note_element[1]  # Element
         new_content_list = []
+        ordered_index = {}
         for element in list(body_element):
             text = XmlElementConvert.get_text_by_key(list(element))
             name = element.tag.replace("{http://note.youdao.com}", "").replace("-", "_")
@@ -387,7 +416,12 @@ class YoudaoNoteConvert(object):
             if not convert_func:
                 new_content_list.append(text)
                 continue
-            line_content = convert_func(text=text, element=element, list_item=list_item)
+            line_content = convert_func(
+                text=text,
+                element=element,
+                list_item=list_item,
+                ordered_index=ordered_index,
+            )
             new_content_list.append(line_content)
         return f"\r\n\r\n".join(new_content_list)  # 换行 1 行
 
@@ -423,20 +457,21 @@ class YoudaoNoteConvert(object):
                 json_data = {}
 
         json_contents = json_data["5"]  # 3 代表 id，4 代表信息，5 代表内容，6 代表类型
+        json_convert = JsonConvert()
         for content in json_contents:
             type = content.get("6")
             # 根据类型处理，无类型的为普通文本
             if type:
                 convert_func = getattr(
-                    JsonConvert(), "convert_{}_func".format(type), None
+                    json_convert, "convert_{}_func".format(type), None
                 )
                 # 如果类型没有对应转换函数，只保留文字
                 if not convert_func:
-                    line_content = JsonConvert().convert_text_func(content)
+                    line_content = json_convert.convert_text_func(content)
                 else:
                     line_content = convert_func(content)
             else:
-                line_content = JsonConvert().convert_text_func(content)
+                line_content = json_convert.convert_text_func(content)
 
             # 判断是否有内容
             if line_content:

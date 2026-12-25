@@ -2,6 +2,7 @@
 
 from __future__ import absolute_import
 
+import json
 import os
 import sys
 import tempfile
@@ -11,7 +12,7 @@ from unittest.mock import Mock, mock_open, patch
 sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 from core.api import YoudaoNoteApi
-from core.covert import YoudaoNoteConvert
+from core.covert import JsonConvert, YoudaoNoteConvert
 from plugins.single_note.config import get_options
 from plugins.single_note.locator import (
     AmbiguousNoteError,
@@ -243,6 +244,70 @@ class YoudaoNoteCovert(unittest.TestCase):
             target = f.read().decode()
         # CRLF => \r\n, LF => \n
         self.assertEqual(line.replace("\r\n", "\n"), target)
+
+    def test_covert_json_todo_and_ordered_list(self):
+        """
+        测试 JSON 待办复选框和有序列表序号
+        """
+        json_convert = JsonConvert()
+        todo_unchecked = {
+            "4": {"c": False},
+            "5": [{"7": [{"8": "基础镜像"}]}],
+        }
+        todo_checked = {
+            "4": {"c": True},
+            "5": [{"7": [{"8": "已完成"}]}],
+        }
+        self.assertEqual(json_convert.convert_td_func(todo_unchecked), "- [ ] 基础镜像")
+        self.assertEqual(json_convert.convert_td_func(todo_checked), "- [x] 已完成")
+
+        old_list = {"lt": "ordered", "ll": 1, "li": "old"}
+        first_old = {"4": old_list, "5": [{"7": [{"8": "旧列表 1"}]}]}
+        second_old = {"4": dict(old_list), "5": [{"7": [{"8": "旧列表 2"}]}]}
+        self.assertEqual(json_convert.convert_l_func(first_old), "1. 旧列表 1")
+        self.assertEqual(json_convert.convert_l_func(second_old), "2. 旧列表 2")
+
+        with_base_index_3 = {
+            "4": {"lt": "ordered", "ll": 1, "li": "new1", "baseIndex": 3},
+            "5": [{"7": [{"8": "检查结果"}]}],
+        }
+        with_base_index_4 = {
+            "4": {"lt": "ordered", "ll": 1, "li": "new2", "baseIndex": 4},
+            "5": [{"7": [{"8": "持久化配置"}]}],
+        }
+        self.assertEqual(json_convert.convert_l_func(with_base_index_3), "3. 检查结果")
+        self.assertEqual(json_convert.convert_l_func(with_base_index_4), "4. 持久化配置")
+
+        # 同一个 li 下 baseIndex 重复或倒退时依次递增
+        duplicate_base_index = {
+            "4": {"lt": "ordered", "ll": 1, "li": "dup", "baseIndex": 3},
+            "5": [{"7": [{"8": "测试升级"}]}],
+        }
+        repeated_base_index = {
+            "4": {"lt": "ordered", "ll": 1, "li": "dup", "baseIndex": 3},
+            "5": [{"7": [{"8": "升级"}]}],
+        }
+        next_base_index = {
+            "4": {"lt": "ordered", "ll": 1, "li": "dup", "baseIndex": 5},
+            "5": [{"7": [{"8": "重启"}]}],
+        }
+        self.assertEqual(json_convert.convert_l_func(duplicate_base_index), "3. 测试升级")
+        self.assertEqual(json_convert.convert_l_func(repeated_base_index), "4. 升级")
+        self.assertEqual(json_convert.convert_l_func(next_base_index), "5. 重启")
+
+        # 完整转换时同一个 JsonConvert 实例内计数应连续
+        list_items = [
+            dict(first_old, **{"6": "l"}),
+            dict(second_old, **{"6": "l"}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            json_path = os.path.join(tmp, "note.json")
+            with open(json_path, "w", encoding="utf-8") as f:
+                json.dump({"5": list_items}, f, ensure_ascii=False)
+            content = YoudaoNoteConvert._covert_json_to_markdown_content(json_path)
+        self.assertIn("1. 旧列表 1", content)
+        self.assertIn("2. 旧列表 2", content)
+
 
 class YoudaoNotePullTest(unittest.TestCase):
     TEST_CONFIG_PATH = "test_config.json"
