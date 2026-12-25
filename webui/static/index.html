@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>有道云笔记导出</title>
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div class="page">
+    <header class="topbar">
+        <div class="brand">
+            <span class="brand-mark" aria-hidden="true">云</span>
+            <div>
+                <h1>有道云笔记导出</h1>
+                <p class="subtitle">本地运行 · 配置与数据只保存在本机</p>
+            </div>
+        </div>
+        <div class="topbar-meta">
+            <span id="login-badge" class="badge badge-muted"><i class="dot"></i>未登录</span>
+            <button id="btn-settings" class="btn btn-ghost" type="button">设置</button>
+        </div>
+    </header>
+
+    <section id="login-panel" class="card login-card hidden" aria-labelledby="login-title">
+        <div class="login-head">
+            <div>
+                <h2 id="login-title">连接有道云笔记</h2>
+                <p class="muted">Cookie 只会保存在本机 <code>~/.youdaonotepull/cookies.json</code>，不会上传到其他地方。</p>
+            </div>
+            <span id="login-error" class="login-error" role="alert"></span>
+        </div>
+        <ol class="steps">
+            <li>在浏览器打开 <a href="https://note.youdao.com/" target="_blank" rel="noreferrer">note.youdao.com</a> 并登录。</li>
+            <li>打开开发者工具（⌥⌘I）→ Network，刷新页面，点击第一个请求，复制 Request Headers 中的 <code>Cookie</code> 值。</li>
+        </ol>
+        <textarea id="cookie-input" class="input textarea" rows="3"
+                  placeholder="粘贴完整 Cookie 字符串，例如：YNOTE_CSTK=...; YNOTE_LOGIN=...; YNOTE_SESS=..."
+                  spellcheck="false"></textarea>
+        <div class="row between login-actions">
+            <span class="muted small">支持直接粘贴整行 <code>Cookie: ...</code></span>
+            <button id="btn-login" class="btn btn-primary" type="button">验证并保存</button>
+        </div>
+    </section>
+
+    <main class="workspace">
+        <section class="card panel panel-left">
+            <div class="panel-head">
+                <h2>导出范围</h2>
+                <div class="segmented" role="tablist" aria-label="导出范围切换">
+                    <button id="tab-single" class="seg-btn active" data-mode="single" type="button" role="tab">单篇笔记</button>
+                    <button id="tab-directory" class="seg-btn" data-mode="directory" type="button" role="tab">整个目录</button>
+                </div>
+            </div>
+
+            <div id="single-pane">
+                <div class="search-row">
+                    <input id="note-search" class="input" type="search" placeholder="搜索笔记标题或路径..." autocomplete="off" spellcheck="false">
+                    <button id="btn-refresh-notes" class="btn btn-ghost" type="button" title="刷新笔记目录">刷新</button>
+                </div>
+                <div id="note-list" class="tree scroll-area" aria-label="笔记目录">
+                    <div class="empty muted">登录后将加载笔记目录</div>
+                </div>
+                <div id="selected-note" class="selected-card hidden"></div>
+            </div>
+
+            <div id="directory-pane" class="hidden">
+                <label class="field-label" for="dir-select">选择要导出的目录</label>
+                <select id="dir-select" class="input"></select>
+                <p class="muted small">导出整个目录时会保留其下的子目录结构，已在本地且未变化的文件默认跳过。</p>
+            </div>
+
+            <div class="output-field">
+                <label class="field-label" for="output-dir">输出目录</label>
+                <div class="input-group">
+                    <input id="output-dir" class="input" type="text" placeholder="~/Documents/youdaonote" autocomplete="off" spellcheck="false">
+                    <button id="btn-choose-dir" class="btn btn-ghost" type="button">修改</button>
+                </div>
+            </div>
+
+            <button id="btn-start" class="btn btn-primary btn-block" type="button" disabled>开始导出</button>
+        </section>
+
+        <section class="card panel panel-right">
+            <div class="panel-head">
+                <h2>导出结果</h2>
+                <button id="btn-open-logs" class="btn btn-ghost btn-sm" type="button">查看日志</button>
+            </div>
+
+            <div id="result-idle" class="empty muted">
+                选择左侧范围后点击“开始导出”，这里会显示进度和结果。
+            </div>
+
+            <div id="result-progress" class="hidden">
+                <div class="progress-head">
+                    <span id="progress-label">正在导出...</span>
+                    <span id="progress-count" class="muted"></span>
+                </div>
+                <div class="progress"><div id="progress-bar" class="progress-bar"></div></div>
+                <div id="summary-chips" class="summary-chips"></div>
+                <div class="table-wrap">
+                    <table class="result-table">
+                        <thead>
+                        <tr><th>状态</th><th>文件</th><th>说明</th></tr>
+                        </thead>
+                        <tbody id="result-rows"></tbody>
+                    </table>
+                </div>
+                <div id="result-error" class="result-error hidden" role="alert"></div>
+                <div id="result-actions" class="result-actions hidden">
+                    <span id="result-output" class="muted small"></span>
+                    <button id="btn-reveal" class="btn btn-ghost" type="button">在 Finder 中显示</button>
+                </div>
+            </div>
+        </section>
+    </main>
+</div>
+
+<div id="modal-conflict" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="conflict-title">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+        <div class="modal-head">
+            <h2 id="conflict-title">检测到本地已存在文件</h2>
+            <button class="icon-btn" type="button" data-close-modal="modal-conflict" aria-label="关闭">×</button>
+        </div>
+        <p id="conflict-summary" class="muted"></p>
+        <ul id="conflict-list" class="conflict-list"></ul>
+        <div class="modal-actions">
+            <button id="btn-conflict-cancel" class="btn btn-ghost" type="button">取消</button>
+            <button id="btn-conflict-skip" class="btn btn-ghost" type="button">跳过已存在</button>
+            <button id="btn-conflict-overwrite" class="btn btn-primary" type="button">覆盖全部</button>
+        </div>
+    </div>
+</div>
+
+<div id="modal-settings" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+        <div class="modal-head">
+            <h2 id="settings-title">设置</h2>
+            <button class="icon-btn" type="button" data-close-modal="modal-settings" aria-label="关闭">×</button>
+        </div>
+
+        <div class="settings-section">
+            <label class="field-label" for="settings-smms">SM.MS Token（可选）</label>
+            <input id="settings-smms" class="input" type="password" autocomplete="off" spellcheck="false"
+                   placeholder="留空则把图片保存到笔记同级 images/ 目录">
+            <p class="muted small">填写后会尝试把有道云图片上传到 SM.MS；上传失败会自动回退到本地保存。</p>
+        </div>
+
+        <div class="settings-section">
+            <label class="checkbox-row">
+                <input id="settings-relative" type="checkbox">
+                <span>Markdown 中图片和附件使用相对路径</span>
+            </label>
+        </div>
+
+        <div class="settings-section">
+            <div class="field-label">数据目录</div>
+            <div id="settings-data-dir" class="path-box"></div>
+            <p class="muted small">配置文件、Cookie 和日志都保存在这里。</p>
+        </div>
+
+        <div class="settings-section">
+            <div class="field-label">Cookie 管理</div>
+            <div class="row gap">
+                <button id="btn-settings-relogin" class="btn btn-ghost btn-sm" type="button">更新 Cookie</button>
+                <button id="btn-settings-clear-cookie" class="btn btn-ghost btn-sm" type="button">清除 Cookie</button>
+            </div>
+        </div>
+
+        <div class="modal-actions between">
+            <button id="btn-quit-app" class="btn btn-danger-ghost" type="button">退出程序</button>
+            <div class="row gap">
+                <button class="btn btn-ghost" type="button" data-close-modal="modal-settings">取消</button>
+                <button id="btn-settings-save" class="btn btn-primary" type="button">保存设置</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div id="modal-logs" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="logs-title">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card modal-card-wide">
+        <div class="modal-head">
+            <h2 id="logs-title">运行日志</h2>
+            <button class="icon-btn" type="button" data-close-modal="modal-logs" aria-label="关闭">×</button>
+        </div>
+        <pre id="logs-content" class="logs-box"></pre>
+    </div>
+</div>
+
+<div id="toast" class="toast hidden" role="status"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
