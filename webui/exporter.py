@@ -1,5 +1,8 @@
 import logging
 import os
+import platform
+
+from win32_setctime import setctime
 
 from pull import FileActionEnum, FileType, YoudaoNotePull
 
@@ -84,6 +87,8 @@ class NoteExporter(YoudaoNotePull):
             if not os.path.exists(local_file_path):
                 raise RuntimeError("转换失败，未生成本地文件")
             os.utime(local_file_path, (entry.create_time, entry.modify_time))
+            if platform.system() == "Windows":
+                setctime(local_file_path, entry.create_time)
             status = "added" if action == FileActionEnum.ADD else "updated"
             return self._result(status, file_name, local_file_path)
         except Exception as error:

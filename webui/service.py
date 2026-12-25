@@ -1,12 +1,12 @@
 import copy
 import logging
 import os
-import subprocess
 import threading
 import uuid
 from dataclasses import asdict
 
 from core.api import YoudaoNoteApi
+from webui import system
 from webui.exporter import NoteExporter
 from webui.notes import build_note_tree, collect_entries, find_entry_by_id, find_top_dir
 from webui.paths import AppPaths
@@ -100,6 +100,13 @@ class AppService:
                 "config": asdict(config),
                 "data_dir": self.paths.app_dir,
                 "log_file": self.paths.log_file,
+                "platform": (
+                    "windows"
+                    if system.is_windows()
+                    else "macos"
+                    if system.is_macos()
+                    else "other"
+                ),
             }
 
     def login(self, cookie_header) -> dict:
@@ -331,25 +338,26 @@ class AppService:
                 raise AppError("导出任务不存在", 404)
             return copy.deepcopy(self._job)
 
-    # ---------- macOS 辅助操作 ----------
+    # ---------- 系统集成操作 ----------
 
     def choose_directory(self, current_dir="") -> dict:
-        script = 'POSIX path of (choose folder with prompt "选择导出目录")'
         try:
-            proc = subprocess.run(
-                ["/usr/bin/osascript", "-e", script],
-                capture_output=True,
-                text=True,
-                timeout=300,
-            )
-        except Exception as err:
+            return system.choose_directory(current_dir)
+        except system.SystemIntegrationError as err:
             raise AppError("无法打开目录选择框：{}".format(err), 500)
-        if proc.returncode != 0:
-            stderr = (proc.stderr or "").strip()
-            if "User canceled" in stderr or "-128" in stderr:
-                return {"path": "", "cancelled": True}
-            raise AppError("无法打开目录选择框：{}".format(stderr or "未知错误"), 500)
-        return {"path": proc.stdout.strip().rstrip("/"), "cancelled": False}
+
+    @staticmethod
+    def _is_path_within(path, root) -> bool:
+        normalized_path = os.path.normcase(os.path.normpath(path))
+        normalized_root = os.path.normcase(os.path.normpath(root))
+        if normalized_path == normalized_root:
+            return True
+        prefix = (
+            normalized_root
+            if normalized_root.endswith(os.sep)
+            else normalized_root + os.sep
+        )
+        return normalized_path.startswith(prefix)
 
     def reveal(self, path) -> dict:
         path = str(path or "").strip()
@@ -362,17 +370,14 @@ class AppService:
             if self._job and self._job.get("output"):
                 allowed_roots.append(os.path.realpath(self._job["output"]))
         real_path = os.path.realpath(path)
-        if not any(
-            real_path == root or real_path.startswith(root + os.sep)
-            for root in allowed_roots
-        ):
+        if not any(self._is_path_within(real_path, root) for root in allowed_roots):
             raise AppError("只能打开输出目录内的文件", 400)
         if not os.path.exists(real_path):
             raise AppError("路径不存在", 404)
-        if os.path.isfile(real_path):
-            subprocess.Popen(["open", "-R", real_path])
-        else:
-            subprocess.Popen(["open", real_path])
+        try:
+            system.reveal(real_path)
+        except system.SystemIntegrationError as err:
+            raise AppError("无法打开输出路径：{}".format(err), 500)
         return {"ok": True}
 
     def tail_logs(self, lines=200) -> dict:

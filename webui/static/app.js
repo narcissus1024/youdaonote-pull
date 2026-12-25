@@ -120,6 +120,9 @@
     }
 
     function renderLoginState(info) {
+        const platform = info.platform || (state.info && state.info.platform) || "";
+        $("btn-reveal").textContent =
+            platform === "windows" ? "在资源管理器中显示" : "在 Finder 中显示";
         const badge = $("login-badge");
         clear(badge);
         badge.appendChild(el("i", "dot"));

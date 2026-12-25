@@ -299,6 +299,18 @@ class NoteExporterTest(unittest.TestCase):
         self.assertEqual(exporter.guess_local_path(md_entry), "/tmp/out/工作/文档.md")
         self.assertEqual(exporter.guess_local_path(other_entry), "/tmp/out/工作/附件.zip")
 
+    def test_windows_sets_creation_time(self):
+        api = FakeApi(files={"n1": b"# windows\n"})
+        entry = NoteEntry("n1", "笔记.md", "", modify_time=1000, create_time=900)
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "笔记.md").replace("\\", "/")
+            with patch("webui.exporter.platform.system", return_value="Windows"), patch(
+                "webui.exporter.setctime"
+            ) as setctime:
+                result = NoteExporter(api, tmp).export_entry(entry)
+            self.assertEqual(result["status"], "added")
+            setctime.assert_called_once_with(target, 900)
+
 
 class AppServiceTest(unittest.TestCase):
     @staticmethod
@@ -438,28 +450,98 @@ class AppServiceTest(unittest.TestCase):
                 f.write("x")
             service = self._build_service(home, FakeApi(tree=make_tree()))
             service.update_config({"local_dir": output_dir})
-            with patch("webui.service.subprocess.Popen") as popen:
+            with patch("webui.system.is_windows", return_value=False), patch(
+                "webui.system.is_macos", return_value=True
+            ), patch("webui.system.subprocess.Popen") as popen:
                 service.reveal(target)
-                popen.assert_called_once()
+                popen.assert_called_once_with(["open", "-R", os.path.realpath(target)])
                 with self.assertRaises(AppError) as context:
                     service.reveal(os.path.join(home, "other.md"))
                 self.assertEqual(context.exception.status, 400)
+
+    def test_reveal_uses_windows_explorer(self):
+        with tempfile.TemporaryDirectory() as home:
+            output_dir = os.path.join(home, "out")
+            os.makedirs(output_dir)
+            target = os.path.join(output_dir, "笔记.md")
+            with open(target, "w", encoding="utf-8") as f:
+                f.write("x")
+            service = self._build_service(home, FakeApi(tree=make_tree()))
+            service.update_config({"local_dir": output_dir})
+            with patch("webui.system.is_windows", return_value=True), patch(
+                "webui.system.subprocess.Popen"
+            ) as popen:
+                service.reveal(target)
+                command = popen.call_args[0][0]
+                self.assertIn("/select,", command)
+                self.assertIn(os.path.realpath(target), command)
+                popen.reset_mock()
+                service.reveal(output_dir)
+                popen.assert_called_once_with(
+                    ["explorer", os.path.realpath(output_dir)]
+                )
+
+    def test_path_containment_rejects_sibling_prefix(self):
+        self.assertTrue(AppService._is_path_within("/tmp/out/笔记.md", "/tmp/out"))
+        self.assertFalse(AppService._is_path_within("/tmp/out-other/笔记.md", "/tmp/out"))
+        self.assertTrue(AppService._is_path_within("/tmp/out", "/tmp/out"))
 
     def test_choose_directory_handles_success_and_cancel(self):
         with tempfile.TemporaryDirectory() as home:
             service = self._build_service(home, FakeApi(tree=make_tree()))
             success = SimpleNamespace(returncode=0, stdout="/tmp/out/\n", stderr="")
-            with patch("webui.service.subprocess.run", return_value=success):
+            with patch("webui.system.is_windows", return_value=False), patch(
+                "webui.system.is_macos", return_value=True
+            ), patch("webui.system.subprocess.run", return_value=success):
                 self.assertEqual(
                     service.choose_directory(), {"path": "/tmp/out", "cancelled": False}
                 )
             canceled = SimpleNamespace(
                 returncode=1, stdout="", stderr="User canceled. (-128)"
             )
-            with patch("webui.service.subprocess.run", return_value=canceled):
+            with patch("webui.system.is_windows", return_value=False), patch(
+                "webui.system.is_macos", return_value=True
+            ), patch("webui.system.subprocess.run", return_value=canceled):
                 self.assertEqual(
                     service.choose_directory(), {"path": "", "cancelled": True}
                 )
+
+    def test_choose_directory_windows(self):
+        with tempfile.TemporaryDirectory() as home:
+            service = self._build_service(home, FakeApi(tree=make_tree()))
+            success = SimpleNamespace(
+                returncode=0, stdout="C:\\Users\\demo\\导出\r\n", stderr=""
+            )
+            with patch("webui.system.is_windows", return_value=True), patch(
+                "webui.system.subprocess.run", return_value=success
+            ) as run:
+                result = service.choose_directory("C:\\Users\\demo")
+            self.assertEqual(
+                result, {"path": "C:\\Users\\demo\\导出", "cancelled": False}
+            )
+            command = run.call_args[0][0]
+            self.assertEqual(command[0], "powershell.exe")
+            self.assertIn("-STA", command)
+            self.assertEqual(
+                run.call_args[1]["env"]["YDNOTE_INITIAL_DIR"], "C:\\Users\\demo"
+            )
+
+            canceled = SimpleNamespace(returncode=2, stdout="", stderr="")
+            with patch("webui.system.is_windows", return_value=True), patch(
+                "webui.system.subprocess.run", return_value=canceled
+            ):
+                self.assertEqual(
+                    service.choose_directory(), {"path": "", "cancelled": True}
+                )
+
+            failed = SimpleNamespace(returncode=1, stdout="", stderr="boom")
+            with patch("webui.system.is_windows", return_value=True), patch(
+                "webui.system.subprocess.run", return_value=failed
+            ):
+                with self.assertRaises(AppError) as context:
+                    service.choose_directory()
+                self.assertEqual(context.exception.status, 500)
+                self.assertIn("boom", context.exception.message)
 
 
 class LocalServerTest(unittest.TestCase):
@@ -510,7 +592,9 @@ class LocalServerTest(unittest.TestCase):
                     base + "/api/state", headers={"X-App-Token": "test-token"}
                 )
                 self.assertEqual(status, 200)
-                self.assertFalse(json.loads(body)["logged_in"])
+                payload = json.loads(body)
+                self.assertFalse(payload["logged_in"])
+                self.assertIn(payload["platform"], ("macos", "windows", "other"))
             finally:
                 server.shutdown()
                 time.sleep(0.05)

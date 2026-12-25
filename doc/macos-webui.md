@@ -1,5 +1,7 @@
 # macOS 本地 Web 应用：编译与使用说明
 
+Windows 用户请参阅 [windows-webui.md](windows-webui.md)。
+
 本文说明有道云笔记导出工具的 macOS 本地 Web 应用如何编译、开发调试和日常使用。该应用把 Python 运行时、依赖和页面打包进 `YoudaoNotePull.app`，使用者不需要安装 Python。
 
 ## 1. 环境要求

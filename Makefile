@@ -10,6 +10,7 @@ help:
 	@echo "make test   运行单元测试"
 	@echo "make app    构建 macOS 应用 dist/$(APP_NAME).app 和 zip 分发包"
 	@echo "make clean  清理构建产物"
+	@echo "Windows 构建：powershell -ExecutionPolicy Bypass -File scripts/build_windows.ps1"
 
 run:
 	$(PYTHON) -m webui
